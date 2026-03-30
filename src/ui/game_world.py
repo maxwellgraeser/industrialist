@@ -1,29 +1,26 @@
-"""Game world screen: HUD, map, investment panel, event banner."""
+"""Game world screen: HUD, map, region/city navigation, event banner."""
 
 import sys
 import pygame
 from ui import colors
 from ui.fonts import get_font
-from ui.widgets import Button, Panel
-from investment_data import get_for_age_and_region, InvestmentDefinition
+from ui.widgets import Button
+from world_data import get_region
 import save_manager
 
 WIDTH, HEIGHT = 1280, 720
 HUD_HEIGHT = 52
 
-REGIONS = [
-    ("Northeast", (870, 60, 370, 220)),
-    ("South",     (600, 310, 420, 270)),
-    ("Midwest",   (430, 60, 430, 320)),
-    ("West",      (140, 60, 280, 460)),
-    ("Pacific",   (10, 60, 120, 520)),
+# Region button layout: (name, rect)
+REGION_LAYOUT = [
+    ("Northeast", (870,  60, 370, 220)),
+    ("The South", (600, 310, 420, 270)),
+    ("Midwest",   (430,  60, 430, 320)),
+    ("The West",  (140,  60, 280, 460)),
+    ("Pacific",   ( 10,  60, 120, 520)),
 ]
 
-PANEL_W, PANEL_H = 760, 540
-PANEL_X = (WIDTH - PANEL_W) // 2
-PANEL_Y = (HEIGHT - PANEL_H) // 2
-
-MENU_OL_W, MENU_OL_H = 320, 280
+MENU_OL_W, MENU_OL_H = 320, 300
 MENU_OL_X = (WIDTH - MENU_OL_W) // 2
 MENU_OL_Y = (HEIGHT - MENU_OL_H) // 2
 
@@ -31,10 +28,9 @@ MENU_OL_Y = (HEIGHT - MENU_OL_H) // 2
 class GameWorldScreen:
     def __init__(self, game):
         self.game = game
-        self._selected_region = None
-        self._panel_visible = False
-        self._panel_entries: list[tuple[InvestmentDefinition, Button]] = []
-        self._scroll_offset = 0
+
+        # Navigation
+        self._current_view = "map"   # "map" | "region" | "city"
 
         # Banner
         self._banner_text = ""
@@ -46,59 +42,86 @@ class GameWorldScreen:
 
         self._build_ui()
 
+        # Sub-screens (instantiated after _build_ui so game is ready)
+        from ui.region_screen import RegionScreen
+        from ui.city_screen import CityScreen
+        self.region_screen = RegionScreen(game)
+        self.city_screen = CityScreen(game)
+
     def _build_ui(self):
+        from time_manager import Speed, SPEED_LABELS
+
         # Speed buttons
-        from time_manager import Speed
-        btn_x = WIDTH - 200
+        btn_x = WIDTH - 240
         btn_w = 44
         self.speed_buttons = []
-        labels = ["||", ">", ">>", ">>>"]
         for i, speed in enumerate(Speed):
+            label = SPEED_LABELS[speed]
             btn = Button(
                 (btn_x + i * (btn_w + 4), 8, btn_w, 36),
-                labels[i], font_size=14,
+                label, font_size=14,
                 on_click=lambda s=speed: self._set_speed(s),
             )
             self.speed_buttons.append((speed, btn))
 
-        # MENU button in HUD
+        # MENU button
         self.menu_btn = Button(
-            (830, 8, 80, 36),
+            (WIDTH - 330, 8, 80, 36),
             "MENU", font_size=14,
             on_click=self._open_menu,
         )
 
-        # Region buttons
+        # Region buttons (map view)
         self.region_buttons = []
-        for name, rect in REGIONS:
+        for name, rect in REGION_LAYOUT:
             color = colors.REGION_COLORS.get(name, colors.BUTTON_BG)
             dark = tuple(max(0, c // 3) for c in color)
             btn = Button(
                 rect, name, font_size=18,
                 color=dark, text_color=color,
-                on_click=lambda r=name: self._open_region(r),
+                on_click=lambda r=name: self._click_region(r),
             )
-            self.region_buttons.append(btn)
-
-        # Close button for investment panel
-        self.close_btn = Button(
-            (PANEL_X + PANEL_W - 100, PANEL_Y + PANEL_H - 45, 80, 35),
-            "Close", font_size=14,
-            on_click=self._close_panel,
-        )
+            self.region_buttons.append((name, btn))
 
         # Pause/menu overlay buttons
-        btn_w2 = 240
-        btn_h2 = 42
+        btn_w2, btn_h2 = 240, 42
         bx = MENU_OL_X + (MENU_OL_W - btn_w2) // 2
         by = MENU_OL_Y + 60
-        gap = 50
+        gap = 52
         self.overlay_buttons = [
-            Button((bx, by,          btn_w2, btn_h2), "Resume",           font_size=16, on_click=self._close_menu),
-            Button((bx, by + gap,    btn_w2, btn_h2), "Save Game",        font_size=16, on_click=self._save_game),
-            Button((bx, by + gap*2,  btn_w2, btn_h2), "Return to Menu",   font_size=16, on_click=self.game.save_and_return_to_menu),
-            Button((bx, by + gap*3,  btn_w2, btn_h2), "Quit Game",        font_size=16, on_click=self._quit_game),
+            Button((bx, by,           btn_w2, btn_h2), "Resume",         font_size=16, on_click=self._close_menu),
+            Button((bx, by + gap,     btn_w2, btn_h2), "Save Game",      font_size=16, on_click=self._save_game),
+            Button((bx, by + gap * 2, btn_w2, btn_h2), "Return to Menu", font_size=16, on_click=self.game.save_and_return_to_menu),
+            Button((bx, by + gap * 3, btn_w2, btn_h2), "Quit Game",      font_size=16, on_click=self._quit_game),
         ]
+
+    # ------------------------------------------------------------------
+    # Navigation
+    # ------------------------------------------------------------------
+
+    def push_region(self, region):
+        self._current_view = "region"
+        self.region_screen.refresh(region, back_callback=self._back_to_map)
+
+    def push_city(self, region, city):
+        self._current_view = "city"
+        self.city_screen.refresh(
+            region, city,
+            back_callback=lambda: self.push_region(region),
+        )
+
+    def _back_to_map(self):
+        self._current_view = "map"
+
+    def refresh_if_needed(self):
+        """Called when world state changes (e.g. new region unlocked).
+        Rebuilds city rows if currently showing a region screen."""
+        if self._current_view == "region" and self.region_screen.region:
+            self.region_screen._build_city_rows()
+
+    # ------------------------------------------------------------------
+    # Speed / menu helpers
+    # ------------------------------------------------------------------
 
     def _set_speed(self, speed):
         self.game.time_manager.speed = speed
@@ -110,55 +133,44 @@ class GameWorldScreen:
         self._menu_visible = False
 
     def _save_game(self):
-        save_manager.save_game(self.game.time_manager, self.game.player_data)
+        save_manager.save_game(
+            self.game.time_manager, self.game.player_data,
+            self.game.regions, self.game.market_manager,
+        )
         self._close_menu()
         self.show_banner("Game saved!")
 
     def _quit_game(self):
-        save_manager.save_game(self.game.time_manager, self.game.player_data)
+        save_manager.save_game(
+            self.game.time_manager, self.game.player_data,
+            self.game.regions, self.game.market_manager,
+        )
         pygame.quit()
         sys.exit()
 
-    def _open_region(self, region):
-        self._selected_region = region
-        self._scroll_offset = 0
-        tm = self.game.time_manager
-        defs = get_for_age_and_region(tm.current_age, region)
-        self._panel_entries = []
-        for d in defs:
-            can_buy = self.game.player_data.can_afford(d.cost)
-            btn = Button(
-                (0, 0, 70, 28),  # positioned during draw
-                "Buy", font_size=13,
-                on_click=lambda defn=d: self._buy_investment(defn),
-                disabled=not can_buy,
-            )
-            self._panel_entries.append((d, btn))
-        self._panel_visible = True
-
-    def _close_panel(self):
-        self._panel_visible = False
-        self._selected_region = None
-
-    def _buy_investment(self, defn: InvestmentDefinition):
-        pd = self.game.player_data
-        if pd.can_afford(defn.cost):
-            pd.spend_money(defn.cost)
-            pd.add_investment(defn.create_instance())
-            # Refresh panel
-            self._open_region(self._selected_region)
+    def _click_region(self, region_name: str):
+        region = get_region(self.game.regions, region_name)
+        if region and region.unlocked:
+            self.push_region(region)
 
     def show_banner(self, text, persistent=False):
         self._banner_text = text
         self._banner_timer = 4.0
         self._banner_persistent = persistent
 
+    # ------------------------------------------------------------------
+    # Event handling
+    # ------------------------------------------------------------------
+
     def handle_event(self, event):
+        # ESC key: navigate back through views
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-            if self._panel_visible:
-                self._close_panel()
-            elif self._menu_visible:
+            if self._menu_visible:
                 self._close_menu()
+            elif self._current_view == "city":
+                self.city_screen._do_back()
+            elif self._current_view == "region":
+                self._back_to_map()
             else:
                 self._open_menu()
             return
@@ -169,91 +181,115 @@ class GameWorldScreen:
                 btn.handle_event(event)
             return
 
-        # Investment panel takes priority
-        if self._panel_visible:
-            if event.type == pygame.MOUSEWHEEL:
-                mouse_pos = pygame.mouse.get_pos()
-                panel_rect = pygame.Rect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H)
-                if panel_rect.collidepoint(mouse_pos):
-                    self._scroll_offset = max(0, self._scroll_offset - event.y * 30)
-            self.close_btn.handle_event(event)
-            for _, btn in self._panel_entries:
-                btn.handle_event(event)
-            return
-
-        # HUD menu button
+        # HUD buttons are always active regardless of current view
         if self.menu_btn.handle_event(event):
             return
-
-        # Speed buttons
         for _, btn in self.speed_buttons:
             if btn.handle_event(event):
                 return
 
-        # Region buttons
-        for btn in self.region_buttons:
+        # Delegate to sub-screen
+        if self._current_view == "region":
+            self.region_screen.handle_event(event)
+            return
+        if self._current_view == "city":
+            self.city_screen.handle_event(event)
+            return
+
+        # Map screen: region buttons only
+        for _, btn in self.region_buttons:
             if btn.handle_event(event):
                 return
 
+    # ------------------------------------------------------------------
+    # Update
+    # ------------------------------------------------------------------
+
     def update(self, dt):
-        # Banner timer
         if self._banner_text and not self._banner_persistent:
             self._banner_timer -= dt
             if self._banner_timer <= 0:
                 self._banner_text = ""
 
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
+
     def draw(self, surface):
-        surface.fill(colors.BG_GAME)
+        if self._current_view == "region":
+            self.region_screen.draw(surface)
+        elif self._current_view == "city":
+            self.city_screen.draw(surface)
+        else:
+            surface.fill(colors.BG_GAME)
+            self._draw_map(surface)
+
+        # HUD is always on top
         self._draw_hud(surface)
-        self._draw_map(surface)
+
         if self._banner_text:
             self._draw_banner(surface)
-        if self._panel_visible:
-            self._draw_investment_panel(surface)
         if self._menu_visible:
             self._draw_menu_overlay(surface)
 
     def _draw_hud(self, surface):
-        # Top bar background
         pygame.draw.rect(surface, colors.HUD_BG, (0, 0, WIDTH, HUD_HEIGHT))
         pygame.draw.line(surface, colors.GRAY, (0, HUD_HEIGHT), (WIDTH, HUD_HEIGHT))
 
+        from time_manager import Speed
         tm = self.game.time_manager
         pd = self.game.player_data
-        font = get_font(18)
+        font = get_font(17)
 
-        # Year
-        year_surf = font.render(f"Year: {tm.year}", True, colors.WHITE)
-        surface.blit(year_surf, (15, 14))
+        # Date
+        date_surf = font.render(tm.get_date_string(), True, colors.WHITE)
+        surface.blit(date_surf, (15, 15))
 
         # Age
         age_surf = font.render(tm.get_age_name(), True, colors.LIGHT_GRAY)
-        surface.blit(age_surf, (180, 14))
+        surface.blit(age_surf, (155, 15))
 
         # Money
         money_surf = font.render(f"${pd.money:,.0f}", True, colors.GREEN)
-        surface.blit(money_surf, (420, 14))
+        surface.blit(money_surf, (390, 15))
 
-        # Income
-        income = pd.get_total_annual_income(tm.year)
+        # Projected annual income
+        income = pd.get_projected_annual_income(
+            tm.year, self.game.regions, self.game.market_manager
+        )
         income_surf = font.render(f"+${income:,.0f}/yr", True, colors.GOLD)
-        surface.blit(income_surf, (620, 14))
+        surface.blit(income_surf, (590, 15))
 
         # MENU button
         self.menu_btn.draw(surface)
 
-        # Speed buttons
-        from time_manager import Speed
+        # Speed buttons (highlight active)
         for speed, btn in self.speed_buttons:
-            if tm.speed == speed:
-                btn.color = colors.PANEL_BG
-            else:
-                btn.color = colors.BUTTON_BG
+            btn.color = colors.PANEL_BG if tm.speed == speed else colors.BUTTON_BG
             btn.draw(surface)
 
     def _draw_map(self, surface):
-        for btn in self.region_buttons:
+        for name, btn in self.region_buttons:
+            region = get_region(self.game.regions, name)
+            base_color = colors.REGION_COLORS.get(name, colors.BUTTON_BG)
+            if region and region.unlocked:
+                btn.color = tuple(max(0, c // 3) for c in base_color)
+                btn.text_color = base_color
+            else:
+                btn.color = (35, 36, 40)
+                btn.text_color = colors.GRAY
             btn.draw(surface)
+
+        # Draw locked region hint text
+        font_hint = get_font(12)
+        for name, btn in self.region_buttons:
+            region = get_region(self.game.regions, name)
+            if region and not region.unlocked and region.unlock_year:
+                hint = f"Unlocks {region.unlock_year}"
+                hint_surf = font_hint.render(hint, True, colors.GRAY)
+                surface.blit(hint_surf, hint_surf.get_rect(
+                    center=(btn.rect.centerx, btn.rect.centery + 18)
+                ))
 
     def _draw_banner(self, surface):
         bx = int(WIDTH * 0.1)
@@ -266,81 +302,18 @@ class GameWorldScreen:
         text_surf = font.render(self._banner_text, True, colors.GOLD)
         surface.blit(text_surf, text_surf.get_rect(center=banner_rect.center))
 
-    def _draw_investment_panel(self, surface):
-        # Dim background
-        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 140))
-        surface.blit(overlay, (0, 0))
-
-        # Panel background
-        panel_rect = pygame.Rect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H)
-        pygame.draw.rect(surface, colors.PANEL_BG, panel_rect)
-        pygame.draw.rect(surface, colors.GRAY, panel_rect, 2)
-
-        # Region title
-        font_title = get_font(22)
-        region_color = colors.REGION_COLORS.get(self._selected_region, colors.WHITE)
-        title_surf = font_title.render(self._selected_region, True, region_color)
-        surface.blit(title_surf, (PANEL_X + 20, PANEL_Y + 15))
-
-        # Investment entries (clipped to panel)
-        content_top = PANEL_Y + 55
-        content_bottom = PANEL_Y + PANEL_H - 55
-        content_height = content_bottom - content_top
-
-        clip_rect = pygame.Rect(PANEL_X, content_top, PANEL_W, content_height)
-        old_clip = surface.get_clip()
-        surface.set_clip(clip_rect)
-
-        font_name = get_font(16)
-        font_detail = get_font(13)
-        entry_height = 70
-        y = content_top - self._scroll_offset
-
-        for defn, buy_btn in self._panel_entries:
-            if y + entry_height > content_top - entry_height and y < content_bottom + entry_height:
-                # Entry background
-                entry_rect = pygame.Rect(PANEL_X + 15, y, PANEL_W - 30, entry_height - 5)
-                pygame.draw.rect(surface, colors.DARK_GRAY, entry_rect)
-                pygame.draw.rect(surface, colors.GRAY, entry_rect, 1)
-
-                # Name + sector
-                name_surf = font_name.render(f"{defn.name}  [{defn.sector}]", True, colors.WHITE)
-                surface.blit(name_surf, (PANEL_X + 25, y + 8))
-
-                # Details
-                detail = f"Cost: ${defn.cost:,.0f}   Income: ${defn.base_income:,.0f}/yr   Peak: {defn.peak_year}   Fades: {defn.end_year}"
-                detail_surf = font_detail.render(detail, True, colors.LIGHT_GRAY)
-                surface.blit(detail_surf, (PANEL_X + 25, y + 32))
-
-                # Buy button
-                buy_btn.rect = pygame.Rect(PANEL_X + PANEL_W - 110, y + 18, 70, 28)
-                buy_btn.disabled = not self.game.player_data.can_afford(defn.cost)
-                buy_btn.draw(surface)
-
-            y += entry_height
-
-        surface.set_clip(old_clip)
-
-        # Close button
-        self.close_btn.draw(surface)
-
     def _draw_menu_overlay(self, surface):
-        # Dim background
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 160))
         surface.blit(overlay, (0, 0))
 
-        # Overlay panel
         panel_rect = pygame.Rect(MENU_OL_X, MENU_OL_Y, MENU_OL_W, MENU_OL_H)
         pygame.draw.rect(surface, colors.PANEL_BG, panel_rect)
         pygame.draw.rect(surface, colors.GOLD, panel_rect, 2)
 
-        # Title
         font_title = get_font(22)
         title_surf = font_title.render("GAME MENU", True, colors.GOLD)
         surface.blit(title_surf, title_surf.get_rect(center=(WIDTH // 2, MENU_OL_Y + 30)))
 
-        # Buttons
         for btn in self.overlay_buttons:
             btn.draw(surface)

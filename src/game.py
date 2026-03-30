@@ -1,21 +1,25 @@
 """Game class: state machine, main loop, owns all subsystems."""
 
+import copy
 import pygame
 from enum import IntEnum
 
 from time_manager import TimeManager
 from player_data import PlayerData
 from investment_data import Age
+from world_data import ALL_REGIONS, tick_unlocks
+from market import MarketManager
 import save_manager
 
 WIDTH, HEIGHT = 1280, 720
 
 
 class GameState(IntEnum):
-    MAIN_MENU = 0
-    PLAYING = 1
-    GAME_OVER = 2
-    WON = 3
+    MAIN_MENU     = 0
+    CHOOSE_REGION = 1
+    PLAYING       = 2
+    GAME_OVER     = 3
+    WON           = 4
 
 
 class Game:
@@ -25,35 +29,70 @@ class Game:
         self.state = GameState.MAIN_MENU
         self.time_manager = TimeManager()
         self.player_data = PlayerData()
+        self.regions = copy.deepcopy(ALL_REGIONS)
+        self.market_manager = MarketManager()
 
         # Import screens here to avoid circular imports
         from ui.main_menu import MainMenuScreen
         from ui.game_world import GameWorldScreen
+        from ui.start_region_screen import StartRegionScreen
         self.menu_screen = MainMenuScreen(self)
         self.game_world_screen = GameWorldScreen(self)
+        self.start_region_screen = StartRegionScreen(self)
 
     @property
     def current_screen(self):
         if self.state == GameState.MAIN_MENU:
             return self.menu_screen
+        if self.state == GameState.CHOOSE_REGION:
+            return self.start_region_screen
         return self.game_world_screen
 
     def start_new_game(self):
         self.time_manager.reset()
         self.player_data.reset()
+        self.regions = copy.deepcopy(ALL_REGIONS)
+        self.market_manager.reset()
+        self.state = GameState.CHOOSE_REGION
+
+    def begin_game(self, chosen_region: str):
+        """Called by StartRegionScreen after player chooses a starting region."""
+        for region in self.regions:
+            if region.name == chosen_region:
+                region.unlocked = True
+                for city in region.cities:
+                    if city.founding_year <= self.time_manager.year:
+                        city.unlocked = True
+                # Starting city = first (largest) city in region
+                self.player_data.starting_region = region.name
+                self.player_data.starting_city = region.cities[0].name
+                break
+
+        # The other startable region (Northeast / The South) unlocks at Industrial Age
+        # Mark its unlock_year explicitly so tick_unlocks handles it at 1783
+        for region in self.regions:
+            if region.unlock_year is None and not region.unlocked:
+                region.unlock_year = 1783
+
         self.state = GameState.PLAYING
-        self.game_world_screen._banner_text = ""
-        self.game_world_screen._panel_visible = False
+        self.game_world_screen.show_banner("")
+        self.game_world_screen._current_view = "map"
 
     def load_game(self):
-        if save_manager.load_game(self.time_manager, self.player_data):
+        if save_manager.load_game(
+            self.time_manager, self.player_data,
+            self.regions, self.market_manager
+        ):
             self.state = GameState.PLAYING
-            self.game_world_screen._banner_text = ""
-            self.game_world_screen._panel_visible = False
+            self.game_world_screen.show_banner("")
+            self.game_world_screen._current_view = "map"
 
     def save_and_return_to_menu(self):
         if self.state == GameState.PLAYING:
-            save_manager.save_game(self.time_manager, self.player_data)
+            save_manager.save_game(
+                self.time_manager, self.player_data,
+                self.regions, self.market_manager
+            )
         self.state = GameState.MAIN_MENU
 
     def run(self):
@@ -64,7 +103,10 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     if self.state == GameState.PLAYING:
-                        save_manager.save_game(self.time_manager, self.player_data)
+                        save_manager.save_game(
+                            self.time_manager, self.player_data,
+                            self.regions, self.market_manager
+                        )
                     running = False
                     break
                 self.current_screen.handle_event(event)
@@ -76,27 +118,49 @@ class Game:
             if self.state == GameState.PLAYING:
                 events = self.time_manager.update(dt)
                 for ev in events:
-                    if ev == "year_advanced":
-                        bankrupt = self.player_data.tick(self.time_manager.year)
+                    if ev == "month_advanced":
+                        bankrupt = self.player_data.tick_monthly(
+                            self.time_manager.year,
+                            self.regions,
+                            self.market_manager,
+                        )
                         if bankrupt:
                             self.state = GameState.GAME_OVER
                             self.game_world_screen.show_banner(
                                 "BANKRUPT — Game Over!", persistent=True
                             )
-                    elif ev == "age_transitioned":
-                        if self.time_manager.current_age == Age.DIGITAL:
+                        # Tick city/region unlocks each month
+                        newly_unlocked = tick_unlocks(self.time_manager.year, self.regions)
+                        if newly_unlocked:
+                            # Show banner for region unlocks only (not individual cities)
+                            region_names = [
+                                n for n in newly_unlocked
+                                if "/" not in n and "," not in n
+                            ]
+                            if region_names:
+                                self.game_world_screen.show_banner(
+                                    f"{region_names[0]} is now accessible!"
+                                )
+                            # Refresh region screen if open
+                            self.game_world_screen.refresh_if_needed()
+
+                    elif ev == "year_advanced":
+                        if self.time_manager.is_win_date:
                             self.state = GameState.WON
                             self.game_world_screen.show_banner(
-                                f"{self.time_manager.year} — You WIN! Digital Age reached!",
+                                "January 2026 — You WIN! Digital Empire complete!",
                                 persistent=True,
                             )
-                        else:
-                            age_name = self.time_manager.get_age_name()
-                            self.game_world_screen.show_banner(
-                                f"{self.time_manager.year} — {age_name} begins!"
-                            )
-                            # Auto-save on age transition
-                            save_manager.save_game(self.time_manager, self.player_data)
+
+                    elif ev == "age_transitioned":
+                        age_name = self.time_manager.get_age_name()
+                        self.game_world_screen.show_banner(
+                            f"{self.time_manager.year} — {age_name} begins!"
+                        )
+                        save_manager.save_game(
+                            self.time_manager, self.player_data,
+                            self.regions, self.market_manager
+                        )
 
             self.current_screen.update(dt)
 

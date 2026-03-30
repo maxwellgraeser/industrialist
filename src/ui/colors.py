@@ -20,11 +20,16 @@ GREEN = (100, 200, 100)
 RED = (200, 80, 80)
 GOLD = (220, 200, 100)
 
-# Region colors
+# Demand indicators
+DEMAND_HIGH   = (220, 80,  80)   # red   — opportunity, low saturation
+DEMAND_MEDIUM = (220, 180, 60)   # yellow — moderate
+DEMAND_LOW    = (80,  140, 220)  # blue  — saturated
+
+# Region colors (must match world_data Region.color_key / Region.name)
 REGION_COLORS = {
-    "Northeast": (51, 128, 255),
-    "South": (230, 128, 51),
-    "Midwest": (102, 204, 77),
-    "West": (230, 204, 51),
-    "Pacific": (77, 204, 204),
+    "Northeast": (51,  128, 255),
+    "The South": (230, 128,  51),
+    "Midwest":   (102, 204,  77),
+    "The West":  (230, 204,  51),
+    "Pacific":   (77,  204, 204),
 }
