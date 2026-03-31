@@ -9,6 +9,8 @@ from player_data import PlayerData
 from investment_data import Age
 from world_data import ALL_REGIONS, tick_unlocks
 from market import MarketManager
+from real_estate_data import Property
+from transport_data import TransportManager
 import save_manager
 
 WIDTH, HEIGHT = 1280, 720
@@ -31,6 +33,7 @@ class Game:
         self.player_data = PlayerData()
         self.regions = copy.deepcopy(ALL_REGIONS)
         self.market_manager = MarketManager()
+        self.transport_manager = TransportManager()
 
         # Import screens here to avoid circular imports
         from ui.main_menu import MainMenuScreen
@@ -53,6 +56,7 @@ class Game:
         self.player_data.reset()
         self.regions = copy.deepcopy(ALL_REGIONS)
         self.market_manager.reset()
+        self.transport_manager.reset()
         self.state = GameState.CHOOSE_REGION
 
     def begin_game(self, chosen_region: str):
@@ -66,6 +70,15 @@ class Game:
                 # Starting city = first (largest) city in region
                 self.player_data.starting_region = region.name
                 self.player_data.starting_city = region.cities[0].name
+                # Grant Cornelius's warehouse
+                warehouse = Property(
+                    id=0, name="Cornelius's Warehouse",
+                    property_type="commercial", cost=0,
+                    base_monthly_rent=2, start_year=1700, end_year=1850,
+                    city=region.cities[0].name, region=region.name,
+                    year_purchased=1700,
+                )
+                self.player_data.add_property(warehouse)
                 break
 
         # The other startable region (Northeast / The South) unlocks at Industrial Age
@@ -81,7 +94,8 @@ class Game:
     def load_game(self):
         if save_manager.load_game(
             self.time_manager, self.player_data,
-            self.regions, self.market_manager
+            self.regions, self.market_manager,
+            self.transport_manager,
         ):
             self.state = GameState.PLAYING
             self.game_world_screen.show_banner("")
@@ -89,11 +103,15 @@ class Game:
 
     def save_and_return_to_menu(self):
         if self.state == GameState.PLAYING:
-            save_manager.save_game(
-                self.time_manager, self.player_data,
-                self.regions, self.market_manager
-            )
+            self._save()
         self.state = GameState.MAIN_MENU
+
+    def _save(self):
+        save_manager.save_game(
+            self.time_manager, self.player_data,
+            self.regions, self.market_manager,
+            self.transport_manager,
+        )
 
     def run(self):
         running = True
@@ -103,10 +121,7 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     if self.state == GameState.PLAYING:
-                        save_manager.save_game(
-                            self.time_manager, self.player_data,
-                            self.regions, self.market_manager
-                        )
+                        self._save()
                     running = False
                     break
                 self.current_screen.handle_event(event)
@@ -119,6 +134,11 @@ class Game:
                 events = self.time_manager.update(dt)
                 for ev in events:
                     if ev == "month_advanced":
+                        # Transport income added before bankruptcy check
+                        transport_income = self.transport_manager.get_total_monthly_income(
+                            self.time_manager.year, self.regions, self.player_data
+                        )
+                        self.player_data.add_money(transport_income)
                         bankrupt = self.player_data.tick_monthly(
                             self.time_manager.year,
                             self.regions,
@@ -130,7 +150,10 @@ class Game:
                                 "BANKRUPT — Game Over!", persistent=True
                             )
                         # Tick city/region unlocks each month
-                        newly_unlocked = tick_unlocks(self.time_manager.year, self.regions)
+                        newly_unlocked = tick_unlocks(
+                            self.time_manager.year, self.regions,
+                            self.transport_manager.routes,
+                        )
                         if newly_unlocked:
                             # Show banner for region unlocks only (not individual cities)
                             region_names = [
@@ -157,10 +180,7 @@ class Game:
                         self.game_world_screen.show_banner(
                             f"{self.time_manager.year} — {age_name} begins!"
                         )
-                        save_manager.save_game(
-                            self.time_manager, self.player_data,
-                            self.regions, self.market_manager
-                        )
+                        self._save()
 
             self.current_screen.update(dt)
 

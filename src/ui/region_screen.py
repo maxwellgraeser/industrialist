@@ -34,6 +34,10 @@ class RegionScreen:
         if self.back_callback:
             self.back_callback()
 
+    def _city_pop(self, city, year: int) -> int:
+        bonus = self.game.player_data.get_jobs_in_city(city.name)
+        return city.population_at(year, bonus)
+
     def refresh(self, region, back_callback):
         self.region = region
         self.back_callback = back_callback
@@ -112,7 +116,7 @@ class RegionScreen:
                 pygame.draw.rect(surface, colors.PANEL_BG, row_rect, border_radius=4)
                 pygame.draw.rect(surface, colors.DARK_GRAY, row_rect, 1, border_radius=4)
 
-                pop = city.population_at(year)
+                pop = self._city_pop(city, year)
                 share = mm.get_player_market_share_pct(self.region.name, city.name, pop)
 
                 name_surf = font_name.render(city.display_name, True, colors.WHITE)
@@ -168,7 +172,7 @@ class RegionScreen:
                 pop = 0
                 for city in self.region.cities:
                     if city.name == city_name:
-                        pop = city.population_at(year)
+                        pop = self._city_pop(city, year)
                         break
                 mult = mm.get_multiplier(r_name, city_name, pop, inv.sector)
                 region_income += inv.get_monthly_income(year, mult) * 12
@@ -191,7 +195,7 @@ class RegionScreen:
         y += 24
 
         # Total region population
-        total_pop = sum(c.population_at(year) for c in self.region.cities if c.unlocked)
+        total_pop = sum(self._city_pop(c, year) for c in self.region.cities if c.unlocked)
         pop_surf = font_s.render(f"Total region population: {total_pop:,}", True, colors.LIGHT_GRAY)
         surface.blit(pop_surf, (INFO_X + 16, y))
         y += 32

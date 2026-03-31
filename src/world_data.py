@@ -15,12 +15,13 @@ class City:
     growth_rate: float     # annual compound growth, e.g. 0.022 = 2.2%/yr
     unlocked: bool = False
 
-    def population_at(self, year: int) -> int:
-        """Compound population growth from founding_year to year."""
+    def population_at(self, year: int, bonus_jobs: int = 0) -> int:
+        """Compound population growth from founding_year to year, plus player-generated jobs."""
         if year < self.founding_year:
             return 0
         years_elapsed = year - self.founding_year
-        return int(self.base_population * ((1.0 + self.growth_rate) ** years_elapsed))
+        base = int(self.base_population * ((1.0 + self.growth_rate) ** years_elapsed))
+        return base + bonus_jobs
 
     @property
     def display_name(self) -> str:
@@ -120,9 +121,22 @@ def get_city(regions: List[Region], region_name: str, city_name: str) -> Optiona
     return None
 
 
-def tick_unlocks(year: int, regions: List[Region]) -> List[str]:
-    """Unlock regions and cities based on year. Returns list of newly-unlocked names."""
+def tick_unlocks(year: int, regions: List[Region], transport_routes=None) -> List[str]:
+    """Unlock regions and cities based on year (and transport routes). Returns list of newly-unlocked names."""
     newly_unlocked = []
+
+    # Transport-triggered region unlocks: if a route connects to a locked region, unlock it
+    if transport_routes:
+        unlocked_region_names = {r.name for r in regions if r.unlocked}
+        for route in transport_routes:
+            for rname in (route.origin_region, route.dest_region):
+                if rname not in unlocked_region_names:
+                    for region in regions:
+                        if region.name == rname and not region.unlocked:
+                            region.unlocked = True
+                            newly_unlocked.append(region.name)
+                            unlocked_region_names.add(rname)
+
     for region in regions:
         if not region.unlocked and region.unlock_year and year >= region.unlock_year:
             region.unlocked = True

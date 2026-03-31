@@ -40,6 +40,10 @@ class GameWorldScreen:
         # Pause/menu overlay
         self._menu_visible = False
 
+        # Bank overlay
+        self._bank_visible = False
+        self._bank_buttons: list = []
+
         self._build_ui()
 
         # Sub-screens (instantiated after _build_ui so game is ready)
@@ -69,6 +73,13 @@ class GameWorldScreen:
             (WIDTH - 330, 8, 80, 36),
             "MENU", font_size=14,
             on_click=self._open_menu,
+        )
+
+        # BANK button
+        self.bank_btn = Button(
+            (WIDTH - 420, 8, 80, 36),
+            "BANK", font_size=14,
+            on_click=self._open_bank,
         )
 
         # Region buttons (map view)
@@ -132,19 +143,78 @@ class GameWorldScreen:
     def _close_menu(self):
         self._menu_visible = False
 
-    def _save_game(self):
-        save_manager.save_game(
-            self.game.time_manager, self.game.player_data,
-            self.game.regions, self.game.market_manager,
+    def _open_bank(self):
+        self._bank_visible = True
+        self._build_bank_buttons()
+
+    def _close_bank(self):
+        self._bank_visible = False
+
+    def _build_bank_buttons(self):
+        from loan_data import AGE_INTEREST_RATES
+        self._bank_buttons = []
+        pd = self.game.player_data
+        tm = self.game.time_manager
+        max_loan = pd.get_max_borrowable(
+            tm.current_age, tm.year, self.game.regions, self.game.market_manager
         )
+        # Bank panel position (must match _draw_bank_overlay)
+        panel_w, panel_h = 380, 400
+        panel_x = (WIDTH - panel_w) // 2
+        panel_y = (HEIGHT - panel_h) // 2
+        # Preset loan amounts
+        presets = [500, 1000, 2500, 5000, 10000, 25000, 50000]
+        bx = panel_x + 20
+        by = panel_y + 168
+        for i, amt in enumerate(presets):
+            if amt > max_loan:
+                break
+            btn = Button(
+                (bx + (i % 4) * 86, by + (i // 4) * 38, 78, 30),
+                f"${amt:,}", font_size=12,
+                on_click=lambda a=amt: self._take_loan(a),
+            )
+            self._bank_buttons.append(btn)
+
+        # Pay off buttons for active loans
+        pay_y = panel_y + 300
+        for loan in pd.loans:
+            if not loan.is_paid_off:
+                can_pay = pd.money >= loan.remaining_balance
+                btn = Button(
+                    (bx, pay_y, 340, 28),
+                    f"Pay off ${loan.remaining_balance:,.0f}", font_size=12,
+                    on_click=lambda lid=loan.id: self._payoff_loan(lid),
+                    disabled=not can_pay,
+                )
+                self._bank_buttons.append(btn)
+                pay_y += 34
+
+        # Close button
+        self._bank_close_btn = Button(
+            (MENU_OL_X + MENU_OL_W - 70, MENU_OL_Y + 10, 60, 28),
+            "Close", font_size=12,
+            on_click=self._close_bank,
+        )
+
+    def _take_loan(self, amount: float):
+        tm = self.game.time_manager
+        self.game.player_data.take_loan(
+            amount, tm.current_age, tm.year, tm.month
+        )
+        self._build_bank_buttons()
+
+    def _payoff_loan(self, loan_id: int):
+        self.game.player_data.pay_off_loan(loan_id)
+        self._build_bank_buttons()
+
+    def _save_game(self):
+        self.game._save()
         self._close_menu()
         self.show_banner("Game saved!")
 
     def _quit_game(self):
-        save_manager.save_game(
-            self.game.time_manager, self.game.player_data,
-            self.game.regions, self.game.market_manager,
-        )
+        self.game._save()
         pygame.quit()
         sys.exit()
 
@@ -165,7 +235,9 @@ class GameWorldScreen:
     def handle_event(self, event):
         # ESC key: navigate back through views
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-            if self._menu_visible:
+            if self._bank_visible:
+                self._close_bank()
+            elif self._menu_visible:
                 self._close_menu()
             elif self._current_view == "city":
                 self.city_screen._do_back()
@@ -173,6 +245,14 @@ class GameWorldScreen:
                 self._back_to_map()
             else:
                 self._open_menu()
+            return
+
+        # Bank overlay takes priority
+        if self._bank_visible:
+            if hasattr(self, '_bank_close_btn'):
+                self._bank_close_btn.handle_event(event)
+            for btn in self._bank_buttons:
+                btn.handle_event(event)
             return
 
         # Pause overlay takes priority over everything
@@ -183,6 +263,8 @@ class GameWorldScreen:
 
         # HUD buttons are always active regardless of current view
         if self.menu_btn.handle_event(event):
+            return
+        if self.bank_btn.handle_event(event):
             return
         for _, btn in self.speed_buttons:
             if btn.handle_event(event):
@@ -229,6 +311,8 @@ class GameWorldScreen:
 
         if self._banner_text:
             self._draw_banner(surface)
+        if self._bank_visible:
+            self._draw_bank_overlay(surface)
         if self._menu_visible:
             self._draw_menu_overlay(surface)
 
@@ -253,15 +337,27 @@ class GameWorldScreen:
         money_surf = font.render(f"${pd.money:,.0f}", True, colors.GREEN)
         surface.blit(money_surf, (390, 15))
 
-        # Projected annual income
+        # Projected annual income (net of all sources)
         income = pd.get_projected_annual_income(
             tm.year, self.game.regions, self.game.market_manager
         )
-        income_surf = font.render(f"+${income:,.0f}/yr", True, colors.GOLD)
+        # Add transport income
+        transport_monthly = self.game.transport_manager.get_total_monthly_income(
+            tm.year, self.game.regions, pd
+        )
+        income += transport_monthly * 12
+        if income >= 0:
+            income_text = f"+${income:,.0f}/yr"
+            income_color = colors.GOLD
+        else:
+            income_text = f"-${abs(income):,.0f}/yr"
+            income_color = colors.RED
+        income_surf = font.render(income_text, True, income_color)
         surface.blit(income_surf, (590, 15))
 
-        # MENU button
+        # MENU and BANK buttons
         self.menu_btn.draw(surface)
+        self.bank_btn.draw(surface)
 
         # Speed buttons (highlight active)
         for speed, btn in self.speed_buttons:
@@ -290,6 +386,27 @@ class GameWorldScreen:
                 surface.blit(hint_surf, hint_surf.get_rect(
                     center=(btn.rect.centerx, btn.rect.centery + 18)
                 ))
+                hint2 = "or build a transport route"
+                hint2_surf = font_hint.render(hint2, True, colors.GRAY)
+                surface.blit(hint2_surf, hint2_surf.get_rect(
+                    center=(btn.rect.centerx, btn.rect.centery + 34)
+                ))
+
+        # Draw transport route lines between region centers
+        region_btns = {name: btn for name, btn in self.region_buttons}
+        drawn_pairs = set()
+        for route in self.game.transport_manager.routes:
+            pair = tuple(sorted([route.origin_region, route.dest_region]))
+            if pair in drawn_pairs:
+                continue
+            drawn_pairs.add(pair)
+            btn_a = region_btns.get(route.origin_region)
+            btn_b = region_btns.get(route.dest_region)
+            if btn_a and btn_b:
+                pygame.draw.line(
+                    surface, colors.GOLD,
+                    btn_a.rect.center, btn_b.rect.center, 2
+                )
 
     def _draw_banner(self, surface):
         bx = int(WIDTH * 0.1)
@@ -301,6 +418,86 @@ class GameWorldScreen:
         font = get_font(20)
         text_surf = font.render(self._banner_text, True, colors.GOLD)
         surface.blit(text_surf, text_surf.get_rect(center=banner_rect.center))
+
+    def _draw_bank_overlay(self, surface):
+        from loan_data import AGE_INTEREST_RATES
+        overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 160))
+        surface.blit(overlay, (0, 0))
+
+        # Wider panel for bank
+        bw, bh = 380, 400
+        bx = (WIDTH - bw) // 2
+        by = (HEIGHT - bh) // 2
+        # Update overlay constants for bank
+        panel_rect = pygame.Rect(bx, by, bw, bh)
+        pygame.draw.rect(surface, colors.PANEL_BG, panel_rect)
+        pygame.draw.rect(surface, colors.GOLD, panel_rect, 2)
+
+        font_title = get_font(20)
+        font_body = get_font(14)
+        font_small = get_font(12)
+
+        title_surf = font_title.render("BANK", True, colors.GOLD)
+        surface.blit(title_surf, title_surf.get_rect(center=(WIDTH // 2, by + 24)))
+
+        pd = self.game.player_data
+        tm = self.game.time_manager
+
+        # Current debt
+        debt = pd.get_total_debt()
+        debt_surf = font_body.render(f"Outstanding Debt: ${debt:,.0f}", True, colors.WHITE)
+        surface.blit(debt_surf, (bx + 20, by + 50))
+
+        # Monthly payment
+        monthly = pd.get_total_monthly_loan_payments()
+        monthly_surf = font_body.render(f"Monthly Payments: ${monthly:,.0f}", True, colors.RED if monthly > 0 else colors.GRAY)
+        surface.blit(monthly_surf, (bx + 20, by + 74))
+
+        # Interest rate
+        rate = AGE_INTEREST_RATES.get(tm.current_age, 0.08)
+        rate_surf = font_body.render(f"Current Rate: {rate*100:.0f}%", True, colors.LIGHT_GRAY)
+        surface.blit(rate_surf, (bx + 20, by + 98))
+
+        # Max borrowable
+        max_loan = pd.get_max_borrowable(
+            tm.current_age, tm.year, self.game.regions, self.game.market_manager
+        )
+        max_surf = font_body.render(f"Max Loan: ${max_loan:,.0f}", True, colors.LIGHT_GRAY)
+        surface.blit(max_surf, (bx + 20, by + 122))
+
+        # Borrow section
+        borrow_surf = font_small.render("Borrow:", True, colors.GOLD)
+        surface.blit(borrow_surf, (bx + 20, by + 152))
+
+        # Loan amount buttons (built by _build_bank_buttons)
+        for btn in self._bank_buttons:
+            # Only draw borrow buttons (they have $ in text)
+            if btn.text.startswith("$"):
+                btn.draw(surface)
+
+        # Active loans section
+        if pd.loans:
+            loans_y = by + 238
+            loans_surf = font_small.render("Active Loans:", True, colors.GOLD)
+            surface.blit(loans_surf, (bx + 20, loans_y))
+            loans_y += 20
+            for loan in pd.loans:
+                if not loan.is_paid_off:
+                    info = f"${loan.principal:,.0f} @ {loan.interest_rate*100:.0f}% — Bal: ${loan.remaining_balance:,.0f}"
+                    info_surf = font_small.render(info, True, colors.LIGHT_GRAY)
+                    surface.blit(info_surf, (bx + 20, loans_y))
+                    loans_y += 16
+
+        # Pay off buttons
+        for btn in self._bank_buttons:
+            if btn.text.startswith("Pay"):
+                btn.draw(surface)
+
+        # Close button
+        if hasattr(self, '_bank_close_btn'):
+            self._bank_close_btn.rect = pygame.Rect(bx + bw - 70, by + 10, 60, 28)
+            self._bank_close_btn.draw(surface)
 
     def _draw_menu_overlay(self, surface):
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)

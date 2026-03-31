@@ -5,14 +5,17 @@ from pathlib import Path
 from typing import List
 
 from investment_data import Age, Investment
+from loan_data import Loan
+from real_estate_data import Property
 from time_manager import TimeManager, Speed
 from player_data import PlayerData
 from market import MarketManager
+from transport_data import TransportManager
 from world_data import Region
 
 SAVE_DIR = Path.home() / ".industrialist"
 SAVE_FILE = SAVE_DIR / "save.json"
-SAVE_VERSION = 2
+SAVE_VERSION = 5
 
 # Migration map for old Speed names → new enum names
 _SPEED_MIGRATION = {
@@ -60,7 +63,8 @@ def _restore_region_state(data: list, regions: List[Region]):
 
 
 def save_game(time_manager: TimeManager, player_data: PlayerData,
-              regions: List[Region], market_manager: MarketManager):
+              regions: List[Region], market_manager: MarketManager,
+              transport_manager: TransportManager = None):
     SAVE_DIR.mkdir(parents=True, exist_ok=True)
     data = {
         "version": SAVE_VERSION,
@@ -71,7 +75,13 @@ def save_game(time_manager: TimeManager, player_data: PlayerData,
         "money": player_data.money,
         "starting_region": player_data.starting_region,
         "starting_city": player_data.starting_city,
+        "next_investment_id": player_data._next_investment_id,
         "investments": [inv.to_dict() for inv in player_data.investments],
+        "next_loan_id": player_data._next_loan_id,
+        "loans": [loan.to_dict() for loan in player_data.loans],
+        "next_property_id": player_data._next_property_id,
+        "properties": [p.to_dict() for p in player_data.properties],
+        "transport": transport_manager.to_dict() if transport_manager else {},
         "market": market_manager.to_dict(),
         "region_state": _serialize_region_state(regions),
     }
@@ -80,7 +90,8 @@ def save_game(time_manager: TimeManager, player_data: PlayerData,
 
 
 def load_game(time_manager: TimeManager, player_data: PlayerData,
-              regions: List[Region], market_manager: MarketManager) -> bool:
+              regions: List[Region], market_manager: MarketManager,
+              transport_manager: TransportManager = None) -> bool:
     """Load saved state. Returns True on success."""
     if not has_save():
         return False
@@ -101,16 +112,59 @@ def load_game(time_manager: TimeManager, player_data: PlayerData,
         except KeyError:
             time_manager.speed = Speed.X1
 
+        version = data.get("version", 1)
+
+        # v4→v5 migration: add facility fields to raw dicts before loading
+        if version < 5:
+            for inv in data.get("investments", []):
+                inv.setdefault("facility_type", "")
+            for prop in data.get("properties", []):
+                prop.setdefault("provides_facility", "")
+                prop.setdefault("capacity", 0)
+
         player_data.money = data["money"]
         player_data.starting_region = data.get("starting_region", "")
         player_data.starting_city = data.get("starting_city", "")
         player_data.investments = [
             Investment.from_dict(d) for d in data.get("investments", [])
         ]
+        # Restore or assign investment IDs (v2 saves lack IDs)
+        player_data._next_investment_id = data.get("next_investment_id", 1)
+        if not any(inv.id > 0 for inv in player_data.investments):
+            for inv in player_data.investments:
+                inv.id = player_data._next_investment_id
+                player_data._next_investment_id += 1
+
+        # Loans (absent in v2 saves)
+        player_data.loans = [
+            Loan.from_dict(d) for d in data.get("loans", [])
+        ]
+        player_data._next_loan_id = data.get("next_loan_id", 1)
+
+        # Properties (absent in v2 saves)
+        player_data.properties = [
+            Property.from_dict(d) for d in data.get("properties", [])
+        ]
+        player_data._next_property_id = data.get("next_property_id", 1)
+        if not any(p.id > 0 for p in player_data.properties):
+            for p in player_data.properties:
+                p.id = player_data._next_property_id
+                player_data._next_property_id += 1
+
+        # Transport (absent in v2 saves)
+        if transport_manager and "transport" in data:
+            transport_manager.from_saved(data["transport"])
+        elif transport_manager:
+            transport_manager.reset()
 
         # Market (may be absent in v1 saves)
         if "market" in data:
-            mm = MarketManager.from_dict(data["market"])
+            market_data = data["market"]
+            # v3→v4 migration: add npc_supply to each city market if absent
+            if version < 4:
+                for entry in market_data.values():
+                    entry.setdefault("npc_supply", {})
+            mm = MarketManager.from_dict(market_data)
             market_manager._markets = mm._markets
         else:
             market_manager.reset()
